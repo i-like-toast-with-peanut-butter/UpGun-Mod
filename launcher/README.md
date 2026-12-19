@@ -18,6 +18,13 @@ lets friends install UpGun mods without touching files by hand.
 - **Mod switches** – one toggle per folder in `Win64\ue4ss\Mods\` (`shared` is a
   library, not a mod). Toggling writes both `mods.txt` (`: 1` / `: 0`) and the
   mod's `enabled.txt`.
+- **Scope badges (v1.2.0+)** – every mod row shows who needs the mod enabled:
+  **Server (Host)** (amber), **Client** (blue), **Both** (green) or **Unknown**
+  (grey). The value is read from `<mod>\mod.json` → `{"scope": "server" |
+  "client" | "both"}` during sync/discovery, with a `-- @scope <value>` comment
+  in the first 40 lines of `Scripts\main.lua` as fallback; anything missing or
+  unrecognised shows `Unknown`. Sync log lines include the tag too
+  (`Installed new mod 'X' [Server (Host)] ...`).
 - **Launch Modded** – restores `dwmapi.dll` if needed (renames
   `dwmapi.dll.disabled` back), then opens `steam://rungameid/1575870`.
 - **Launch Vanilla** – renames `dwmapi.dll` to `dwmapi.dll.disabled`, then opens
@@ -79,5 +86,8 @@ Dependencies: `pip install customtkinter requests pyinstaller pillow`.
   by the launcher, so base-file restore never resurrects a disabled mod.
 - `base_files\ue4ss\Mods\shared\` (UE4SS Lua type definitions / helpers) is kept
   because many Lua mods `require` it.
+- Scope metadata lives inside each mod folder (`mod.json` / `-- @scope`), so the
+  repository stays the single source of truth and launcher updates do not need
+  to know about individual mods.
 - Launching the game itself (Steam URI) was verified with a stubbed launcher call;
   the live game was not started by the build tests.

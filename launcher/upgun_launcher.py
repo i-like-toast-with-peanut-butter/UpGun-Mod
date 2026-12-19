@@ -12,6 +12,11 @@ Features
     Existing mods.txt toggles are preserved; new mods are enabled (: 1).
   * Shows a toggle switch for every mod in ue4ss\\Mods\\ and keeps both
     mods.txt and the per-mod enabled.txt file in sync.
+  * Scope badges: every mod declares who needs it in a tiny mod.json
+    ({"scope": "server" | "client" | "both"}); a "-- @scope <value>" header
+    comment in Scripts\\main.lua is also accepted as a fallback. Missing or
+    invalid metadata shows "Unknown". The UI shows the badge next to each mod:
+    Server (Host) / Client / Both / Unknown.
   * "Launch Modded" ensures dwmapi.dll is active (enables UE4SS) and launches
     steam://rungameid/1575870.
     "Launch Vanilla" renames dwmapi.dll to dwmapi.dll.disabled and launches
@@ -41,6 +46,7 @@ import webbrowser
 import zipfile
 from datetime import datetime
 from pathlib import Path
+from typing import NamedTuple
 
 import requests
 import customtkinter as ctk
@@ -51,7 +57,7 @@ from tkinter import filedialog, messagebox
 # Constants
 # ----------------------------------------------------------------------------
 APP_NAME = "UpGun Launcher"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 
 STEAM_APP_ID = "1575870"
 LAUNCH_URI = f"steam://rungameid/{STEAM_APP_ID}"
@@ -455,14 +461,110 @@ def set_mod_state(game_dir, name: str, enabled: bool) -> None:
     set_enabled_marker(mods_dir_of(game_dir) / name, enabled)
 
 
-def list_mods(game_dir) -> list[tuple[str, bool]]:
-    """Return [(mod_name, effectively_enabled)] for every mod folder in ue4ss\\Mods."""
+# ============================================================================
+# Mod metadata: network scope (who needs the mod enabled)
+# ============================================================================
+SCOPE_SERVER = "server"
+SCOPE_CLIENT = "client"
+SCOPE_BOTH = "both"
+SCOPE_UNKNOWN = "unknown"
+
+SCOPE_LABELS = {
+    SCOPE_SERVER: "Server (Host)",
+    SCOPE_CLIENT: "Client",
+    SCOPE_BOTH: "Both",
+    SCOPE_UNKNOWN: "Unknown",
+}
+
+# Accepted spellings in mod.json / Lua header (case-insensitive).
+_SCOPE_ALIASES = {
+    "server": SCOPE_SERVER,
+    "host": SCOPE_SERVER,
+    "server (host)": SCOPE_SERVER,
+    "host/server": SCOPE_SERVER,
+    "client": SCOPE_CLIENT,
+    "client only": SCOPE_CLIENT,
+    "both": SCOPE_BOTH,
+    "everyone": SCOPE_BOTH,
+    "all": SCOPE_BOTH,
+    "unknown": SCOPE_UNKNOWN,
+}
+
+# Secondary fallback when a mod has no mod.json: "-- @scope server" in main.lua
+_SCOPE_LUA_RE = re.compile(r"^\s*--\s*@scope\s*:?\s*(.+?)\s*$", re.IGNORECASE)
+
+
+class ModInfo(NamedTuple):
+    name: str
+    enabled: bool
+    scope: str  # SCOPE_SERVER | SCOPE_CLIENT | SCOPE_BOTH | SCOPE_UNKNOWN
+
+
+def normalize_scope(value) -> str:
+    if value is None:
+        return SCOPE_UNKNOWN
+    text = re.sub(r"\s+", " ", str(value).strip().lower())
+    return _SCOPE_ALIASES.get(text, SCOPE_UNKNOWN)
+
+
+def scope_label(scope: str) -> str:
+    return SCOPE_LABELS.get(scope, SCOPE_LABELS[SCOPE_UNKNOWN])
+
+
+def scope_badge_color(scope: str) -> str:
+    return {
+        SCOPE_SERVER: COL_AMBER,
+        SCOPE_CLIENT: COL_ACCENT,
+        SCOPE_BOTH: COL_GREEN,
+    }.get(scope, COL_SECONDARY)
+
+
+def read_mod_scope(mod_dir) -> str:
+    """Network scope declared by a mod folder.
+
+    1. <mod>\\mod.json  ->  {"scope": "server" | "client" | "both"}
+    2. fallback: a "-- @scope <value>" comment within the first 40 lines of Scripts\\main.lua
+    3. otherwise "unknown"
+    """
+    folder = Path(mod_dir)
+
+    meta_file = folder / "mod.json"
+    if meta_file.is_file():
+        try:
+            data = json.loads(meta_file.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            data = None
+        if isinstance(data, dict):
+            scope = normalize_scope(data.get("scope"))
+            if scope != SCOPE_UNKNOWN:
+                return scope
+
+    lua_file = folder / "Scripts" / "main.lua"
+    if lua_file.is_file():
+        try:
+            with open(lua_file, "r", encoding="utf-8-sig", errors="replace") as fh:
+                for index, line in enumerate(fh):
+                    if index >= 40:
+                        break
+                    match = _SCOPE_LUA_RE.match(line)
+                    if match:
+                        scope = normalize_scope(match.group(1))
+                        if scope != SCOPE_UNKNOWN:
+                            return scope
+        except OSError:
+            pass
+
+    return SCOPE_UNKNOWN
+
+
+def list_mods(game_dir) -> list[ModInfo]:
+    """Return a ModInfo(name, enabled, scope) for every mod folder in ue4ss\\Mods."""
     mods_dir = mods_dir_of(game_dir)
     if not mods_dir.is_dir():
         return []
 
     entries = {k.lower(): v for k, v in parse_mod_entries(read_mods_txt(mods_txt_path(game_dir))).items()}
-    result: list[tuple[str, bool]] = []
+    result: list[ModInfo] = []
     folders = sorted((p for p in mods_dir.iterdir() if p.is_dir()), key=lambda p: p.name.lower())
     for folder in folders:
         name = folder.name
@@ -475,7 +577,7 @@ def list_mods(game_dir) -> list[tuple[str, bool]]:
             enabled = entries[name.lower()] == 1 or has_marker
         else:
             enabled = has_marker
-        result.append((name, enabled))
+        result.append(ModInfo(name=name, enabled=enabled, scope=read_mod_scope(folder)))
     return result
 
 
@@ -562,13 +664,14 @@ def _apply_repo_zip(game_dir, zip_bytes: bytes, log=print) -> dict:
                 else:
                     target.unlink()
             shutil.copytree(src_dir, target)
+            scope_tag = scope_label(read_mod_scope(target))
 
             if listed_before:
                 # Existing mod listed in mods.txt -> keep the user's toggle.
                 enabled = entries_before[name.lower()] == 1
                 set_enabled_marker(target, enabled)
                 summary["updated"].append(name)
-                log(f"Updated {name} (kept {'enabled' if enabled else 'disabled'})")
+                log(f"Updated {name} [{scope_tag}] (kept {'enabled' if enabled else 'disabled'})")
             elif folder_before:
                 # Existing folder without a mods.txt entry: its effective state was
                 # determined by enabled.txt. Keep that state and record it in mods.txt.
@@ -576,13 +679,13 @@ def _apply_repo_zip(game_dir, zip_bytes: bytes, log=print) -> dict:
                 set_mods_txt_toggle(mods_txt, name, enabled)
                 set_enabled_marker(target, enabled)
                 summary["updated"].append(name)
-                log(f"Updated {name} (kept {'enabled' if enabled else 'disabled'})")
+                log(f"Updated {name} [{scope_tag}] (kept {'enabled' if enabled else 'disabled'})")
             else:
                 # Brand-new mod -> enable by default (mods.txt : 1 + enabled.txt).
                 set_mods_txt_toggle(mods_txt, name, True)
                 set_enabled_marker(target, True)
                 summary["new"].append(name)
-                log(f"Installed new mod '{name}' and enabled it (mods.txt : 1 + enabled.txt)")
+                log(f"Installed new mod '{name}' [{scope_tag}] and enabled it (mods.txt : 1 + enabled.txt)")
 
             summary["synced"].append(name)
 
@@ -929,10 +1032,10 @@ class LauncherApp(ctk.CTk):
         mods_card = self._make_card(root)
         mods_card.grid(row=3, column=0, sticky="nsew", padx=18, pady=(10, 0))
         mods_card.grid_columnconfigure(0, weight=1)
-        mods_card.grid_rowconfigure(1, weight=1)
+        mods_card.grid_rowconfigure(2, weight=1)
 
         mods_head = ctk.CTkFrame(mods_card, fg_color="transparent")
-        mods_head.grid(row=0, column=0, sticky="ew", padx=16, pady=(12, 8))
+        mods_head.grid(row=0, column=0, sticky="ew", padx=16, pady=(12, 4))
         mods_head.grid_columnconfigure(0, weight=1)
         ctk.CTkLabel(
             mods_head, text="MODS", font=(FONT, 11, "bold"), text_color=COL_MUTED
@@ -947,10 +1050,22 @@ class LauncherApp(ctk.CTk):
         )
         self.sync_btn.grid(row=0, column=2, sticky="e")
 
+        # Scope legend: explains the badge shown next to every mod name.
+        self.scope_hint = ctk.CTkLabel(
+            mods_card,
+            text="Scope badge = who needs the mod enabled:   Server (Host) = lobby host only   ·   "
+                 "Client = every player   ·   Both = everyone",
+            font=(FONT, 11),
+            text_color=COL_MUTED,
+            anchor="w",
+            justify="left",
+        )
+        self.scope_hint.grid(row=1, column=0, sticky="ew", padx=16, pady=(0, 8))
+
         self.mods_scroll = ctk.CTkScrollableFrame(
             mods_card, fg_color=COL_BG, corner_radius=10, border_width=1, border_color=COL_CARD_BORDER
         )
-        self.mods_scroll.grid(row=1, column=0, sticky="nsew", padx=16, pady=(0, 14))
+        self.mods_scroll.grid(row=2, column=0, sticky="nsew", padx=16, pady=(0, 14))
         self.mods_scroll.grid_columnconfigure(0, weight=1)
 
         # ---------------- Activity log ----------------
@@ -1241,14 +1356,30 @@ class LauncherApp(ctk.CTk):
             self._mods_placeholder("No mods found yet — click “Sync / Update Mods”.")
             return
 
-        for index, (name, enabled) in enumerate(mods):
+        for index, mod in enumerate(mods):
+            name, enabled, scope = mod.name, mod.enabled, mod.scope
             row = ctk.CTkFrame(self.mods_scroll, fg_color=COL_ROW, corner_radius=9)
             row.grid(row=index, column=0, sticky="ew", padx=(2, 6), pady=4)
             row.grid_columnconfigure(0, weight=1)
 
+            # Name + network-scope badge on one line.
+            title_line = ctk.CTkFrame(row, fg_color="transparent")
+            title_line.grid(row=0, column=0, sticky="w", padx=(14, 8), pady=(8, 0))
             ctk.CTkLabel(
-                row, text=name, font=(FONT, 14, "bold"), text_color=COL_TEXT, anchor="w"
-            ).grid(row=0, column=0, sticky="w", padx=(14, 8), pady=(8, 0))
+                title_line, text=name, font=(FONT, 14, "bold"), text_color=COL_TEXT, anchor="w"
+            ).pack(side="left")
+            badge = ctk.CTkLabel(
+                title_line,
+                text=scope_label(scope),
+                font=(FONT, 10, "bold"),
+                text_color="#ffffff",
+                fg_color=scope_badge_color(scope),
+                corner_radius=8,
+                padx=7,
+                pady=1,
+            )
+            badge.pack(side="left", padx=(8, 0))
+
             state_label = ctk.CTkLabel(
                 row,
                 text=mod_state_hint(enabled),
@@ -1274,7 +1405,7 @@ class LauncherApp(ctk.CTk):
                 command=lambda n=name, v=var: self._on_toggle(n, v),
             )
             switch.grid(row=0, column=1, rowspan=2, padx=(8, 16), pady=10)
-            self._mod_rows[name] = {"var": var, "switch": switch, "state": state_label}
+            self._mod_rows[name] = {"var": var, "switch": switch, "state": state_label, "badge": badge, "scope": scope}
 
         # Always show the list from the top after a rebuild.
         try:

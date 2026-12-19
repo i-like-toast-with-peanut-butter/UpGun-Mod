@@ -10,7 +10,9 @@ Friends don't need to touch any files: download **`UpGunLauncher.exe`** from the
 
 The launcher auto-detects UpGun, installs UE4SS if missing, syncs the mods from
 this repository (`main` branch) on every start, lets you toggle each mod on/off,
-and can launch the game either modded or vanilla. It also updates itself: on
+and can launch the game either modded or vanilla. Every mod row shows a scope
+badge (**Server (Host)**, **Client**, **Both** or **Unknown**) so players know
+who needs it enabled (see [Mod metadata](#mod-metadata-modjson)). It also updates itself: on
 startup it compares its version with the newest GitHub Release and, if newer,
 downloads `UpGunLauncher.exe`, swaps itself in and restarts (v1.1.0+; click the
 version badge to check manually). Its source code lives in [`launcher/`](launcher/).
@@ -28,13 +30,47 @@ downloads this repo's `main` branch and extracts each mod to:
 Existing `mods.txt` toggles are preserved, and newly synced mods are enabled by
 default (`<ModName> : 1` plus an `enabled.txt` inside the mod folder).
 
+### Mod metadata (`mod.json`)
+
+Each mod folder declares its **network scope** — who must have the mod enabled
+for it to work — in a tiny `mod.json` next to `Scripts/`:
+
+```json
+{
+  "scope": "server"
+}
+```
+
+| `scope` value | Launcher badge | Who needs the mod enabled |
+|---|---|---|
+| `server` (aliases: `host`, `host/server`, `server (host)`) | **Server (Host)** — amber | Only the custom-lobby host. The mod runs host/server-side logic; joining players don't need it. |
+| `client` | **Client** — blue | Every player who joins, locally (HUD, input, visuals, client-side logic). |
+| `both` (aliases: `everyone`, `all`) | **Both** — green | The host and every joining player. |
+| omitted / unknown | **Unknown** — grey | Fallback for mods without (valid) metadata. |
+
+- Values are case-insensitive; anything unrecognised falls back to `Unknown`.
+- **Fallback without `mod.json`:** the launcher also reads a `-- @scope <value>`
+  comment within the first 40 lines of `Scripts/main.lua`, e.g.
+  `-- @scope server`.
+- The launcher parses this during discovery/sync, shows the badge next to each
+  mod's name in its MODS list, and includes it in sync log lines
+  (`Installed new mod 'X' [Server (Host)] and enabled it ...`).
+
 ## Mods
 
 ### InfiniteRounds
 
-Raises the custom-lobby round limit so matches no longer stop at the stock
-maximum.
+**Scope: Server (Host)** — only the custom-lobby host needs this mod enabled
+(`mod.json`: `{"scope": "server"}`). Raises the custom-lobby round limit so
+matches no longer stop at the stock maximum.
 
+- **Why Server (Host) only:** the round-limit check
+  (`AUpGunDeathmatchGameMode::IsOutOfRounds()`) and the `RoundCount` setting
+  live on the host's listen server, and the rounds-counter widget is widened on
+  the host's own lobby UI. Joining players don't run that logic and don't need
+  the mod — once the host picks a value it replicates with the lobby/match
+  settings (`RoundCount` is a replicated property), so 30/40/255-round lobbies
+  work for vanilla clients too.
 - **What it changes:** the round ("score") limit of a custom lobby is the
   `RoundCount` field of the lobby's `AUpGunDeathmatchSettings` actor (used by
   both Deathmatch and GunGame). The game ends a match when
