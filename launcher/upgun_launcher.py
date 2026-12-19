@@ -715,9 +715,21 @@ def install_launcher_update(new_exe: Path, log=print) -> bool:
 
 
 def launch_new_launcher(exe_path: Path) -> None:
-    """Start the freshly installed launcher (without inheriting any test override)."""
+    """Start the freshly installed launcher with a clean environment.
+
+    PyInstaller's onefile bootloader passes its _MEI extraction directory to child
+    processes through _MEIPASS2 / _PYI_* environment variables. If the new launcher
+    inherited them it would run from the OLD temp directory and keep it locked, so
+    the old bootloader could not clean up (it would show "Failed to remove temporary
+    directory" and keep the .old exe locked). Strip them so the new exe boots fresh.
+    Also strips the update-test override.
+    """
     env = dict(os.environ)
     env.pop("UPGUN_LAUNCHER_FAKE_VERSION", None)
+    for key in list(env):
+        upper = key.upper()
+        if upper.startswith("_PYI_") or upper.startswith("_MEIPASS"):
+            env.pop(key, None)
     subprocess.Popen([str(exe_path)], cwd=str(exe_path.parent), env=env, close_fds=True)
 
 
