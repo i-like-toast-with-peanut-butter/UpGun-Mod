@@ -22,6 +22,13 @@ lets friends install UpGun mods without touching files by hand.
   `dwmapi.dll.disabled` back), then opens `steam://rungameid/1575870`.
 - **Launch Vanilla** – renames `dwmapi.dll` to `dwmapi.dll.disabled`, then opens
   `steam://rungameid/1575870`.
+- **Self-update** – on every start the launcher asks GitHub Releases for the
+  newest release tag. If it is newer than this build, it downloads
+  `UpGunLauncher.exe` from that release, swaps it in place of the running exe
+  (rename running exe → `.old`, move new exe in, restart, delete `.old`) and
+  relaunches itself. Click the version badge in the top-right corner to check
+  manually; when an update is found the badge turns amber and shows
+  `Update → vX.Y.Z`.
 
 ## Folder layout
 
@@ -44,7 +51,9 @@ Send them `UpGunLauncher.exe` (it is the only file they need) or point them to
 the GitHub Releases page of `i-like-toast-with-peanut-butter/UpGun-Mod`.
 On first start the launcher detects UpGun, installs the bundled UE4SS base
 files, syncs the mods from GitHub and enables them; your friend only has to
-click **Launch Modded**.
+click **Launch Modded**. Mods refresh from the repo on every start, and the
+launcher itself updates automatically from the newest GitHub Release (v1.1.0+;
+a v1.0.0 copy has no updater yet and needs a one-time re-download).
 
 ## Rebuild
 

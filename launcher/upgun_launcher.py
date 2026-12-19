@@ -16,11 +16,12 @@ Features
     steam://rungameid/1575870.
     "Launch Vanilla" renames dwmapi.dll to dwmapi.dll.disabled and launches
     the game through Steam without mods.
+  * Self-update: on every start the launcher asks GitHub Releases for the newest
+    release tag; if it is newer than this build it downloads UpGunLauncher.exe
+    from the release, swaps it in place of the running exe and restarts itself.
+    Clicking the version badge in the top-right corner checks manually.
 
-Build (from this directory):
-    pyinstaller --noconfirm --clean --onefile --windowed --name UpGunLauncher ^
-        --icon icon.ico --collect-all customtkinter ^
-        --add-data "base_files;base_files" --add-data "icon.ico;." upgun_launcher.py
+See README.md for the PyInstaller build command.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ import os
 import queue
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -49,7 +51,7 @@ from tkinter import filedialog, messagebox
 # Constants
 # ----------------------------------------------------------------------------
 APP_NAME = "UpGun Launcher"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 
 STEAM_APP_ID = "1575870"
 LAUNCH_URI = f"steam://rungameid/{STEAM_APP_ID}"
@@ -59,6 +61,11 @@ GITHUB_OWNER = "i-like-toast-with-peanut-butter"
 GITHUB_REPO = "UpGun-Mod"
 GITHUB_BRANCH = "main"
 SYNC_ZIP_URL = f"https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/archive/refs/heads/{GITHUB_BRANCH}.zip"
+
+# Launcher self-update source (GitHub Releases of the same repository).
+RELEASES_LATEST_URL = f"https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest"
+RELEASES_PAGE_URL = f"https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest"
+LAUNCHER_ASSET_NAME = "UpGunLauncher.exe"
 
 # Directories inside ue4ss\Mods that are libraries / support folders, not mods.
 NON_MOD_DIRS = {"shared"}
@@ -597,6 +604,124 @@ def sync_mods(game_dir, log=print) -> dict:
 
 
 # ============================================================================
+# Launcher self-update (GitHub Releases)
+# ============================================================================
+def parse_version(text) -> tuple[int, ...]:
+    """'v1.2.0' / '1.2.0' -> (1, 2, 0)."""
+    numbers = re.findall(r"\d+", str(text or ""))
+    return tuple(int(n) for n in numbers[:4]) if numbers else (0,)
+
+
+def current_launcher_version() -> str:
+    """Version of this build.
+
+    UPGUN_LAUNCHER_FAKE_VERSION is a test hook (used to simulate an outdated
+    installation when verifying the self-update); it is never set for users.
+    """
+    return os.environ.get("UPGUN_LAUNCHER_FAKE_VERSION") or APP_VERSION
+
+
+def is_newer_version(candidate, current) -> bool:
+    a, b = list(parse_version(candidate)), list(parse_version(current))
+    while len(a) < len(b):
+        a.append(0)
+    while len(b) < len(a):
+        b.append(0)
+    return tuple(a) > tuple(b)
+
+
+def fetch_latest_launcher_tag(timeout: float = 12.0) -> str | None:
+    """Return the newest published release tag (e.g. 'v1.1.0') from GitHub Releases."""
+    headers = {"User-Agent": f"UpGunLauncher/{APP_VERSION}", "Cache-Control": "no-cache"}
+    resp = requests.get(RELEASES_LATEST_URL, headers=headers, timeout=timeout, allow_redirects=False)
+    location = resp.headers.get("Location", "")
+    if resp.status_code not in (301, 302, 303, 307, 308) or not location:
+        if resp.status_code == 200:
+            location = resp.url
+        else:
+            raise RuntimeError(f"GitHub Releases returned HTTP {resp.status_code}")
+    match = re.search(r"/releases/tag/([^/?#]+)", location)
+    return match.group(1) if match else None
+
+
+def launcher_asset_url(tag: str) -> str:
+    return f"https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases/download/{tag}/{LAUNCHER_ASSET_NAME}"
+
+
+def download_launcher_asset(tag: str, dest: Path, log=print) -> Path:
+    """Download the UpGunLauncher.exe release asset for `tag` to `dest` and sanity-check it."""
+    url = launcher_asset_url(tag)
+    headers = {"User-Agent": f"UpGunLauncher/{APP_VERSION}"}
+    log(f"Downloading launcher update {tag} from GitHub…")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with requests.get(url, headers=headers, timeout=(15, 300), stream=True) as resp:
+        resp.raise_for_status()
+        with open(dest, "wb") as fh:
+            for chunk in resp.iter_content(chunk_size=256 * 1024):
+                if chunk:
+                    fh.write(chunk)
+    size = dest.stat().st_size
+    with open(dest, "rb") as fh:
+        magic = fh.read(2)
+    if size < 5 * 1024 * 1024 or magic != b"MZ":
+        try:
+            dest.unlink()
+        except OSError:
+            pass
+        raise RuntimeError(f"Downloaded file does not look like UpGunLauncher.exe ({size} bytes)")
+    log(f"Launcher update downloaded ({size / 1048576:.1f} MB).")
+    return dest
+
+
+def install_launcher_update(new_exe: Path, log=print) -> bool:
+    """Swap the downloaded exe in place of the running one.
+
+    Windows lets a process rename its own running exe (but not overwrite it), so:
+    stage a copy next to the exe -> rename running exe to .old -> move the staged
+    copy to the original name. Returns True when the new exe is in place; the
+    caller should then start it and exit.
+    """
+    if not getattr(sys, "frozen", False):
+        log("Running from source (not the packaged exe) — self-replace skipped.")
+        return False
+
+    current = Path(sys.executable).resolve()
+    old = current.with_name(current.name + ".old")
+    staged = current.with_name(current.name + ".new")
+    try:
+        if old.exists():
+            old.unlink()
+    except OSError:
+        pass
+    try:
+        if staged.exists():
+            staged.unlink()
+        shutil.copyfile(new_exe, staged)   # same drive/folder as the exe -> atomic replace
+        os.replace(current, old)           # rename the running exe
+        try:
+            os.replace(staged, current)    # put the new exe in its place
+        except Exception:
+            os.replace(old, current)       # roll back
+            raise
+    except Exception as exc:
+        log(f"Could not replace the launcher exe: {exc}")
+        try:
+            if staged.exists():
+                staged.unlink()
+        except OSError:
+            pass
+        return False
+    return True
+
+
+def launch_new_launcher(exe_path: Path) -> None:
+    """Start the freshly installed launcher (without inheriting any test override)."""
+    env = dict(os.environ)
+    env.pop("UPGUN_LAUNCHER_FAKE_VERSION", None)
+    subprocess.Popen([str(exe_path)], cwd=str(exe_path.parent), env=env, close_fds=True)
+
+
+# ============================================================================
 # GUI
 # ============================================================================
 class LauncherApp(ctk.CTk):
@@ -609,8 +734,12 @@ class LauncherApp(ctk.CTk):
         self._mod_rows: dict[str, dict] = {}
         self._ui_queue: queue.Queue = queue.Queue()
         self._path_wrap = 760
+        self._running_version = current_launcher_version()
+        self._update_available_tag: str | None = None
+        self._updating_launcher = False
+        self._old_cleanup_attempts = 0
 
-        self.title(f"{APP_NAME} {APP_VERSION}")
+        self.title(f"{APP_NAME} {self._running_version}")
         self.configure(fg_color=COL_BG)
         self._apply_adaptive_geometry()
 
@@ -625,6 +754,7 @@ class LauncherApp(ctk.CTk):
 
         self.after(120, self._drain_queue)
         self.after(200, self._startup)
+        self.after(1500, self._cleanup_old_launcher)
 
     def _apply_adaptive_geometry(self) -> None:
         """Pick a comfortable default size that always fits the current screen (DPI aware)."""
@@ -676,16 +806,20 @@ class LauncherApp(ctk.CTk):
             anchor="w",
         ).pack(anchor="w")
 
-        ctk.CTkLabel(
+        # Version badge doubles as "check for launcher updates" / "update now" button.
+        self.version_btn = ctk.CTkButton(
             header,
-            text=f"v{APP_VERSION}",
+            text=f"v{self._running_version}",
+            command=self._on_version_clicked,
             font=(FONT, 11, "bold"),
             text_color=COL_MUTED,
             fg_color=COL_ROW,
+            hover_color=COL_SECONDARY,
+            width=64,
+            height=26,
             corner_radius=10,
-            padx=10,
-            pady=3,
-        ).grid(row=0, column=1, sticky="ne")
+        )
+        self.version_btn.grid(row=0, column=1, sticky="ne")
 
         # ---------------- Game folder card ----------------
         game_card = self._make_card(root)
@@ -884,8 +1018,112 @@ class LauncherApp(ctk.CTk):
             pass
         self.after(80, self._drain_queue)
 
+    # -------------------------------------------------- launcher self-update ---
+    def _cleanup_old_launcher(self) -> None:
+        """Remove UpGunLauncher.exe.old left behind by a self-update (retry briefly while old process exits)."""
+        if not getattr(sys, "frozen", False):
+            return
+        try:
+            old = Path(sys.executable).resolve().with_name(Path(sys.executable).resolve().name + ".old")
+            if old.exists():
+                old.unlink()
+        except OSError:
+            self._old_cleanup_attempts += 1
+            if self._old_cleanup_attempts <= 4:
+                self.after(1500, self._cleanup_old_launcher)
+
+    def _on_version_clicked(self) -> None:
+        if self._updating_launcher:
+            return
+        if self._update_available_tag:
+            self._start_launcher_update_download(self._update_available_tag)
+        else:
+            self.log(f"Checking for launcher updates (current: v{self._running_version})…")
+            self._check_launcher_update(manual=True)
+
+    def _check_launcher_update(self, manual: bool = False) -> None:
+        def worker() -> None:
+            try:
+                tag = fetch_latest_launcher_tag()
+                newer = bool(tag) and is_newer_version(tag, self._running_version)
+                self._post(self._on_update_check_done, tag, newer, manual, None)
+            except Exception as exc:
+                self._post(self._on_update_check_done, None, False, manual, exc)
+
+        threading.Thread(target=worker, daemon=True, name="launcher-update-check").start()
+
+    def _on_update_check_done(self, tag, newer, manual, error) -> None:
+        if error is not None:
+            if manual:
+                self.log(f"Update check failed: {error}")
+            return
+        if newer:
+            self._update_available_tag = tag
+            self.log(f"Launcher update available: v{self._running_version} -> {tag}")
+            # Automatic: download the new exe, swap it in and restart.
+            self._start_launcher_update_download(tag)
+        elif manual:
+            self.log(f"Launcher is up to date (v{self._running_version}).")
+
+    def _start_launcher_update_download(self, tag: str) -> None:
+        if self._updating_launcher:
+            return
+        self._updating_launcher = True
+        self.version_btn.configure(
+            state="disabled", text=f"Updating → {tag}…", width=140,
+            fg_color=COL_AMBER, text_color="#ffffff",
+        )
+
+        def worker() -> None:
+            dest = Path(tempfile.gettempdir()) / f"UpGunLauncher-{tag}.exe"
+            try:
+                download_launcher_asset(tag, dest, log=lambda m: self._post(self.log, m))
+                self._post(self._apply_launcher_update, dest, tag, None)
+            except Exception as exc:
+                self._post(self._apply_launcher_update, None, tag, exc)
+
+        threading.Thread(target=worker, daemon=True, name="launcher-update-download").start()
+
+    def _reset_update_button(self, tag: str) -> None:
+        self.version_btn.configure(
+            state="normal", text=f"Update → {tag}", width=120,
+            fg_color=COL_AMBER, hover_color="#7d5300", text_color="#ffffff",
+        )
+
+    def _apply_launcher_update(self, downloaded, tag, error) -> None:
+        if error is not None:
+            self._updating_launcher = False
+            self.log(f"Launcher update failed: {error}")
+            self.log(f"Click the update button to retry, or download it from {RELEASES_PAGE_URL}")
+            self._reset_update_button(tag)
+            return
+
+        if not install_launcher_update(downloaded, log=self.log):
+            self._updating_launcher = False
+            self.log(f"Automatic install was not possible — download the new version from {RELEASES_PAGE_URL}")
+            self._reset_update_button(tag)
+            return
+
+        current = Path(sys.executable).resolve()
+        self.log(f"Launcher updated to {tag} — restarting the new version…")
+        try:
+            downloaded.unlink()
+        except OSError:
+            pass
+        try:
+            launch_new_launcher(current)
+        except Exception as exc:
+            self._updating_launcher = False
+            self.log(f"Could not start the updated launcher automatically: {exc}")
+            self._reset_update_button(tag)
+            return
+        self.after(350, self.destroy)
+
     # ------------------------------------------------------------ startup ---
     def _startup(self) -> None:
+        # Check for a newer launcher release in the background (auto-installs + restarts).
+        self._check_launcher_update(manual=False)
+
         cfg = load_config()
         saved = cfg.get("game_dir")
         resolved: Path | None = None

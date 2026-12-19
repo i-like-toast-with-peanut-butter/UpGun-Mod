@@ -9,8 +9,11 @@ Friends don't need to touch any files: download **`UpGunLauncher.exe`** from the
 [latest release](../../releases/latest), run it, and click **Launch Modded**.
 
 The launcher auto-detects UpGun, installs UE4SS if missing, syncs the mods from
-this repository (`main` branch), lets you toggle each mod on/off, and can launch
-the game either modded or vanilla. Its source code lives in [`launcher/`](launcher/).
+this repository (`main` branch) on every start, lets you toggle each mod on/off,
+and can launch the game either modded or vanilla. It also updates itself: on
+startup it compares its version with the newest GitHub Release and, if newer,
+downloads `UpGunLauncher.exe`, swaps itself in and restarts (v1.1.0+; click the
+version badge to check manually). Its source code lives in [`launcher/`](launcher/).
 
 ## Repository layout
 
