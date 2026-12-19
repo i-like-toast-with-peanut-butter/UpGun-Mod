@@ -3,11 +3,20 @@
 Mod repository for **UpGun**, synced automatically by **UpGun Launcher**
 (`UpGunLauncher.exe`).
 
+## UpGun Launcher (easy install for friends)
+
+Friends don't need to touch any files: download **`UpGunLauncher.exe`** from the
+[latest release](../../releases/latest), run it, and click **Launch Modded**.
+
+The launcher auto-detects UpGun, installs UE4SS if missing, syncs the mods from
+this repository (`main` branch), lets you toggle each mod on/off, and can launch
+the game either modded or vanilla. Its source code lives in [`launcher/`](launcher/).
+
 ## Repository layout
 
-Every top-level folder is one UE4SS mod. The launcher downloads this repo's
-`main` branch, treats each folder that contains `Scripts/` or `enabled.txt` as a
-mod, and extracts it to:
+Every top-level folder that contains `Scripts/` or `enabled.txt` is one UE4SS
+mod (other folders, like `launcher/`, are ignored by the sync). The launcher
+downloads this repo's `main` branch and extracts each mod to:
 
 ```
 <UpGun>\Binaries\Win64\ue4ss\Mods\<ModName>\
