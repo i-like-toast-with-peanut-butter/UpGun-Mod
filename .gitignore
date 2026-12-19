@@ -1,0 +1,12 @@
+# Logs, crash dumps and OS clutter
+*.log
+*.dmp
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Python / editor junk
+__pycache__/
+*.pyc
+.idea/
+.vscode/
