@@ -87,6 +87,32 @@ matches no longer stop at the stock maximum.
   `<UpGun>\Binaries\Win64\ue4ss\Mods\` and add `InfiniteRounds : 1` to
   `ue4ss\Mods\mods.txt` (or just use the launcher).
 
+### IceBullets
+
+**Scope: Server (Host)** — only the custom-lobby host needs it enabled
+(`mod.json`: `{"scope": "server"}`). The ice counterpart of fire bullets: every
+rifle bullet that hits an enemy chills them instead of burning them.
+
+- **Effect:** a rifle hit slows the victim to **55% movement speed for 2.5 s**.
+  Every further hit refreshes the timer, so sustained fire keeps them slowed.
+  Walk/crouch speed attributes (`WalkSpeed`, `CrouchSpeed`) and the character's
+  `CharacterMovement` limits are slowed through the replicated GAS attributes,
+  so the victim moves slower on every machine even without the mod. Values are
+  restored **exactly** when the chill expires or the victim dies.
+- **Blue bullets:** clients tint rifle bullets ice-blue (`OverrideColor` /
+  `BulletColor`); cosmetic only and visible on every machine running the mod
+  (UpGun Launcher installs it for everyone).
+- **How it works:** hooks `BP_Weapon_RifleProjectile_C`'s ComponentHit event and
+  its projectile-bounce backup, reads `Shooter_UpGunBaseCharacter`, ignores
+  walls/props, self-hits and non-authority copies, and applies the slow only on
+  the host. A 100 ms tick handles expiry and restores the original speeds.
+  Failures are logged as `[IceBullets]` in `ue4ss\UE4SS.log` and never break
+  normal bullet hits. Details are in the header comment of `Scripts/main.lua`.
+- **Tuning:** `SLOW_FACTOR` (0.55), `CHILL_SECONDS` (2.5), `MIN_SPEED` (50) and
+  `TINT_BULLETS` at the top of `Scripts/main.lua`.
+- **Global for now:** every player's rifle bullets chill. Toggle `IceBullets`
+  off in UpGun Launcher (or `IceBullets : 0` in `mods.txt`) to disable it.
+
 ## Manual install (any mod)
 
 1. Copy the mod folder into
