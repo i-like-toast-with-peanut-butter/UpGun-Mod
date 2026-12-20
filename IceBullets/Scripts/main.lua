@@ -148,16 +148,25 @@ local function is_authority(actor)
 end
 
 local function is_player_character(actor)
+    if actor == nil then
+        return false
+    end
     if base_character_class == nil or not is_valid(base_character_class) then
         base_character_class = StaticFindObject(BASE_CHARACTER_CLASS_PATH)
     end
-    if base_character_class == nil or not is_valid(base_character_class) then
-        return false
+    if base_character_class ~= nil and is_valid(base_character_class) then
+        local ok, result = pcall(function()
+            return actor:IsA(base_character_class)
+        end)
+        if ok then
+            return result == true
+        end
     end
-    local ok, result = pcall(function()
-        return actor:IsA(base_character_class)
+    -- Fallback if the class lookup is unavailable: a player character exposes UpGunPlayerState.
+    local ok_ps, ps = pcall(function()
+        return actor.UpGunPlayerState
     end)
-    return ok and result == true
+    return ok_ps and is_valid(ps)
 end
 
 --------------------------------------------------------------------------------
